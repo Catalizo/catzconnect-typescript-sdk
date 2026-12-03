@@ -242,7 +242,9 @@ if (isSealedPush(message.data)) {
 ```
 
 Import device helpers from `catzconnect/push` in a browser or service worker —
-it has no Node APIs and no API-key handling. See `PUSH.md` for web, Android and iOS.
+it has no Node APIs and no API-key handling. For web apps, *Web push in every
+state* below shows sealed pushes from a service worker (`catzconnect/push-sw`),
+also when no tab is open. See `PUSH.md` for Android and iOS.
 
 ## Email templates from the panel
 
@@ -273,6 +275,183 @@ await catzconnect.send({
 
 Give either `to` or `external_user_id`. Each device's registered key is used
 for encryption, so `device_key` is not allowed with `external_user_id`.
+
+## Web push in every state (2.1.0)
+
+Sealed (end-to-end encrypted) pushes shown on the web whether a tab of your
+site is in the foreground, in the background, or **closed** — the service
+worker opens the box and shows the notification. Taps focus an open tab or
+open a new one.
+
+### What the server sends
+
+A push sent with a `device_key` (or to a user whose web devices registered
+one) reaches the browser as an FCM **data-only** message with Web Push
+`Urgency: high`:
+
+```json
+{ "catz_v": "1", "catz_sealed": "<base64 crypto_box_seal>", "catz_id": "<message id>" }
+```
+
+The box holds `{"title", "body", "data", "image", "link"}`. The browser
+shows nothing by itself, so your service worker must: browsers require every
+push to show a notification (`userVisibleOnly`), and Safari revokes the
+subscription of sites that do not. When a push cannot be opened (no keys
+stored, sealed to another key) a neutral notification is shown instead —
+`"New notification"` by default (`fallbackTitle`, `fallbackBody`).
+
+Web devices are **FCM registration tokens** — the server sends every push
+through FCM. Get the token with the Firebase JS SDK's `getToken` and your
+project's Web Push certificate (the VAPID key from the Firebase console);
+plain Web Push subscriptions (`endpoint` + `p256dh`) are not accepted. The
+service worker itself needs no Firebase code.
+
+| State | Who shows it |
+| --- | --- |
+| Tab in the foreground, background, or no tab open | `catzPushServiceWorker()` in your service worker |
+| With Firebase's `firebase-messaging-sw.js`: no visible tab | `CatzPushSW.handleData(payload.data)` in `onBackgroundMessage` |
+| With Firebase's `firebase-messaging-sw.js`: a visible tab | the page: `onMessage(messaging, (p) => CatzPush.show(p.data))` (Firebase forwards to the page instead of calling `onBackgroundMessage`) |
+| Tap | the service worker focuses an open tab of the site and posts the tap to it, or opens `link` (or `onTapUrl`) in a new window; `CatzPush.init`'s `onTap` receives it either way |
+
+### 1. The service worker
+
+```js
+// sw.js — bundle it into one classic script (esbuild, Vite, webpack…)
+import { catzPushServiceWorker } from "catzconnect/push-sw";
+
+catzPushServiceWorker({
+  options: { icon: "/icon-192.png", badge: "/badge-72.png" },
+  onTapUrl: "/inbox",   // where a tap goes when the push has no link
+});
+```
+
+It adds `push` and `notificationclick` listeners to `self`. Pushes and
+notifications that are not Catz Connect's are left alone, so your own
+listeners keep working. Bundle the worker as a classic script (not every
+browser supports `type: "module"` service workers); libsodium makes it about
+0.5 MB minified.
+
+Register it and get the FCM token on the page:
+
+```ts
+import { initializeApp } from "firebase/app";
+import { getMessaging, getToken } from "firebase/messaging";
+import { CatzPush, PushDevicesApi } from "catzconnect/push";
+
+const reg = await navigator.serviceWorker.register("/sw.js");
+const keys = await CatzPush.init({
+  options: { icon: "/icon-192.png" },     // saved for the service worker
+  onTap: (tap) => router.push(tap.link ?? "/"),
+});
+
+// From a click handler (browsers block permission prompts otherwise):
+if (await CatzPush.requestPermission()) {
+  const messaging = getMessaging(initializeApp(firebaseConfig));
+  const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+  await new PushDevicesApi().register({
+    publishableKey: PUBLISHABLE_KEY, token, platform: "web", deviceKey: keys.publicKey,
+  });
+}
+```
+
+With this setup the service worker shows sealed pushes in every state,
+including while a tab is focused; the page does not need `onMessage`.
+
+Report opens from the service worker — it sees every click, also when the
+link is another site and no tab of yours is open:
+
+```js
+import { PushDevicesApi } from "catzconnect/push";
+import { catzPushServiceWorker, CatzPushKeyStore } from "catzconnect/push-sw";
+
+catzPushServiceWorker({
+  onTapUrl: "/inbox",
+  // With the FCM token the open is verified and fires push.opened; save it on
+  // the page with `new CatzPushKeyStore().saveToken(token)` after getToken.
+  onClick: async (tap) => {
+    if (!tap.messageId) return;
+    const token = (await new CatzPushKeyStore().loadToken()) ?? undefined;
+    await new PushDevicesApi().opened(PUBLISHABLE_KEY, tap.messageId, token);
+  },
+});
+```
+
+`catzPushServiceWorker` shows **sealed** pushes only. If you also send plain
+pushes (no `device_key`), FCM delivers them as `notification` messages that
+Firebase's service worker shows for you: use the Firebase setup below, or
+show them from your own `push` listener.
+
+### 2. With Firebase's firebase-messaging-sw.js
+
+```js
+// firebase-messaging-sw.js (bundled)
+import { initializeApp } from "firebase/app";
+import { getMessaging, onBackgroundMessage } from "firebase/messaging/sw";
+import { catzPushServiceWorker, CatzPushSW } from "catzconnect/push-sw";
+
+// Clicks only: Firebase owns the push listener.
+catzPushServiceWorker({ push: false, onTapUrl: "/inbox" });
+
+onBackgroundMessage(getMessaging(initializeApp(firebaseConfig)), async (payload) => {
+  if (await CatzPushSW.handleData(payload.data)) return;   // sealed: shown
+  // your own data messages
+});
+```
+
+```ts
+// On the page: Firebase hands pushes to a visible tab instead.
+onMessage(messaging, (p) => CatzPush.show(p.data));
+```
+
+Firebase leaves notifications it did not create to other `notificationclick`
+listeners, so the tap handling above still runs. With Firebase's default
+registration (scope `/firebase-cloud-messaging-push-scope`) relative links
+and the default tap target resolve against the site root.
+
+### API
+
+`catzconnect/push` (page):
+
+- `CatzPush.init({ keys?, keyStore?, options?, onTap?, serviceWorker? }): Promise<DeviceKeys>` — loads the
+  keys from IndexedDB or creates and stores them (keys you pass are saved),
+  saves `options` for the service worker, listens for taps, and delivers the
+  tap that opened this page (`launchedApp: true`, also `CatzPush.launchTap`).
+  Without `onTap` or a listener, a tap with a same-origin `link` navigates the tab.
+- `CatzPush.show(dataOrPayload): Promise<boolean>` — opens and shows a push
+  (foreground); false when it is not a Catz Connect sealed push, cannot be
+  opened, or permission is not granted.
+- `CatzPush.addTapListener(fn)`, `handleTapMessage(message)`,
+  `requestPermission()`, `isCatzMessage(input)`, `keys`, `launchTap`, `dispose()`.
+- `CatzPushTap { link?, data, messageId?, launchedApp }`.
+
+`catzconnect/push-sw` (service worker; no Node built-ins, makes no requests itself):
+
+- `catzPushServiceWorker({ options?, keyStore?, onTapUrl?, onClick?, push?, notificationClick? })` — adds the listeners; returns `CatzPushSW`. `onClick(tap)` runs in the service worker on every click (alongside the focus / open), e.g. to report the open when no tab may be open.
+- `CatzPushSW.handleData(dataOrPayload): Promise<boolean>`,
+  `handlePush(event): boolean`, `handleNotificationClick(event): boolean`,
+  `isCatzMessage(input)`, `configure(config)` — false for anything that is
+  not Catz Connect's, so you can chain your own handling.
+- `catzPushData(input)` — the `{catz_v, catz_sealed, catz_id}` map from the
+  data map itself, FCM's web push body (`event.data.json()`:
+  `{data: {...}, from, fcmMessageId, …}`, with or without `notification`) or
+  a Firebase `MessagePayload`; `null` otherwise.
+
+Both: `CatzPushKeyStore({ dbName = "catzconnect", store = "push", key = "device_keys" })`
+with `load()`, `save(keys)`, `delete()`, `loadOrCreate()`, `loadOptions()`,
+`saveOptions(options)`, `saveToken(fcmToken)`, `loadToken()`, `deleteToken()` — IndexedDB, readable from the page and the service
+worker (there is no `localStorage` in a service worker). Use the same
+settings on both sides.
+
+`CatzPushWebOptions`: `icon`, `badge`, `showImages` (default true; https or
+same-origin images; Chrome shows them, Firefox and Safari do not show
+notification images), `fallbackTitle`, `fallbackBody`, `defaultTitle`,
+`requireInteraction`, `silent`, `defaultUrl`. Options saved by
+`CatzPush.init` take precedence over those given to `catzPushServiceWorker`.
+
+Links: a notification's `link` is opened only when it is same-origin or
+https; anything else (`javascript:`, `data:`, plain http to another site) is
+dropped and the tap goes to `onTapUrl` / the scope. Each notification is
+tagged `catz:<message id>`, so a repeated delivery replaces it.
 
 ## Verifying webhooks
 

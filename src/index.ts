@@ -236,8 +236,8 @@ export { computeUserHash } from "./core/webhook";
 
 // Device-side helpers for end-to-end encrypted push. Used in the app that
 // receives notifications, not on your server.
-export { generateDeviceKeys, openPushPayload, isSealedPush } from "./push";
-export type { DeviceKeys, PushContent } from "./push";
+export { generateDeviceKeys, openPushPayload, isSealedPush } from "./sealed";
+export type { DeviceKeys, PushContent } from "./sealed";
 
 // Message status, hosted OTP, management API, push device registry, error codes.
 export {

@@ -1,6 +1,6 @@
 {
   "name": "catzconnect",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "unified communication gateway",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,7 +12,7 @@
     "url": "https://github.com/Catalizo/catzconnect-typescript-sdk.git"
   },
   "scripts": {
-    "build": "tsup src/index.ts src/push.ts src/call.ts --format cjs,esm && tsc -p tsconfig.build.json",
+    "build": "tsup src/index.ts src/push.ts src/push-sw.ts src/call.ts --format cjs,esm && tsc -p tsconfig.build.json",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run clean && npm run build",
     "pretest": "npm run build",
@@ -39,6 +39,11 @@
       "types": "./dist/push.d.ts",
       "import": "./dist/push.mjs",
       "require": "./dist/push.js"
+    },
+    "./push-sw": {
+      "types": "./dist/push-sw.d.ts",
+      "import": "./dist/push-sw.mjs",
+      "require": "./dist/push-sw.js"
     },
     "./call": {
       "types": "./dist/call.d.ts",

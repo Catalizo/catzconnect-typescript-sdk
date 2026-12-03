@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.0 — 2026-12-03
+
+**Sealed (end-to-end encrypted) web push shown in every state** — also when no tab of the site is open. Additive: nothing existing changes; no new dependencies. Mirrors the Dart SDK's 2.1.0 `CatzPush`.
+
+- New entry **`catzconnect/push-sw`** (service worker; no Node built-ins, no requests): `catzPushServiceWorker({options, keyStore, onTapUrl, onClick, push, notificationClick})` adds `push` and `notificationclick` listeners to `self`. A push opens with the keys in IndexedDB and is shown with `registration.showNotification` (title, body, icon, badge, image, tag `catz:<catz_id>`, data `{link, data, messageId}`) inside `event.waitUntil`. Payloads are read from FCM's web push body (`{data: {...}, from, fcmMessageId}`, with or without `notification`), a Firebase `MessagePayload` or the data map itself (`catzPushData`). A push that cannot be opened shows a neutral fallback (`"New notification"`, configurable) — browsers require a notification for every push. Other messages are ignored (`false`), so apps can chain their own handlers.
+- Clicks: the notification is closed, then an open tab of the site is focused and gets the tap by `postMessage`, or the link (or `onTapUrl`, else the scope) opens in a new window and the new page receives the tap from `CatzPush.init`. Only same-origin or https links are opened; `javascript:`, `data:` and plain http to other sites are dropped.
+- `CatzPushSW`: `handleData(dataOrPayload)` (for Firebase's `onBackgroundMessage` in `firebase-messaging-sw.js`), `handlePush(event)`, `handleNotificationClick(event)`, `isCatzMessage(input)`, `configure(config)`.
+- Page (`catzconnect/push`): `CatzPush.init({keys, keyStore, options, onTap, serviceWorker})` loads or creates and stores this device's keys, saves the display options for the service worker, receives taps (`CatzPushTap {link, data, messageId, launchedApp}`) and delivers the tap that opened the page (`launchTap`). `CatzPush.show(dataOrPayload)` for foreground pushes (`onMessage(messaging, p => CatzPush.show(p.data))`); also `addTapListener`, `handleTapMessage`, `requestPermission`, `isCatzMessage`, `keys`, `dispose`.
+- `CatzPushKeyStore` (both entries): `load`, `save`, `delete`, `loadOrCreate`, `loadOptions`, `saveOptions`, `saveToken` / `loadToken` / `deleteToken` (the FCM token, for verified open reports from the service worker) in IndexedDB (`catzconnect` / `push` / `device_keys` by default), readable from the page and the service worker.
+- `CatzPushWebOptions`: `icon`, `badge`, `showImages`, `fallbackTitle`, `fallbackBody`, `defaultTitle`, `requireInteraction`, `silent`, `defaultUrl`.
+- The sealed-box helpers moved to an internal module shared by both entries; `generateDeviceKeys`, `isSealedPush`, `openPushPayload` are exported from the same places as before.
+
 ## 2.0.0 — 2026-10-22
 
 The first release since 1.5.0. It collects the entries below that were never published separately (1.9.0, 1.8.0, 1.7.0, 1.6.1, 1.6.0); read them for the details. Every Catz Connect SDK (TypeScript, Go, PHP, Rust, Dart/Flutter) is released as 2.0.0 together.
